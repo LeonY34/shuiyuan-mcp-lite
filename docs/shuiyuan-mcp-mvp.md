@@ -1,422 +1,63 @@
-> 本 fork 需求更新：默认通过水源的 Discourse 设备授权接口，在现有系统浏览器打开授权页，由用户手动完成 jAccount 登录、输入配对码并确认 read/session_info 授权，验证后保存 API Key。无凭据或确认失效时重新授权，同进程并发共用流程；原读取只重试一次。不安装或控制额外浏览器、不自动填写密码、不读取浏览器 Cookie。手动 Cookie 和环境变量 Key 继续保留，MCP 保持只读。以下原 MVP 中与此冲突的授权限制以本更新为准。
+# 设计说明
 
-请在当前仓库中实现一个面向上海交通大学水源社区（https://shuiyuan.sjtu.edu.cn）的标准 MCP Server。
+## 范围
 
-目标是做一个“小、清晰、稳定、默认只读、可直接接入 AstrBot / Codex / Claude 等 MCP Host”的 MVP。
+Python 3.12+ 的只读 stdio MCP 服务，供 Codex、Claude、AstrBot 等客户端搜索和阅读水源。使用官方 MCP Python SDK、异步 httpx、Pydantic 和 cryptography。HTTP 请求设置超时与并发上限，结果按字段白名单和长度上限返回。
 
-技术栈
+## 模块
 
-使用：
+| 模块 | 职责 |
+| --- | --- |
+| `server.py` | MCP 工具、资源、参数校验和 CLI 入口 |
+| `client.py` | Discourse JSON API、分页、数据归一化、错误映射和失效恢复 |
+| `browser.py` | 系统默认浏览器设备授权、配对码提示、解密与身份验证 |
+| `credentials.py` | 本地 Key / Cookie 文件、域名过滤和原子保存 |
+| `auth.py` | 登录、身份检查、Cookie 输入/导入和本地退出 |
+| `config.py` | 环境变量及配置校验 |
+| `models.py` | 上游响应模型与 HTML 纯文本提取 |
 
-- Python 3.12+
-- uv
-- 官方 MCP Python SDK
-- httpx
-- pytest
+## 认证
 
-使用异步 HTTP。
+优先级为环境变量 User API Key → 本地 API Key 文件 → 本地 Cookie 文件。默认无有效凭据或确认失效时请求设备授权：
 
-不要引入不必要的框架和复杂抽象。
+1. 生成临时 RSA 密钥对、nonce、client ID，向 `POST /user-api-key/device.json` 请求 `read,session_info` 和 OAEP 加密。
+2. 校验授权链接与配置的站点同源且路径为 `/user-api-key/activate`。
+3. 所有系统使用标准库 `webbrowser`，在默认浏览器打开本地一次性配对码提示页和水源官方授权页。
+4. 用户手动登录、输入配对码、确认。工具按站点指定 interval 轮询 `POST /user-api-key/device/poll.json`。
+5. 解密载荷、比对 nonce，以 `/session/current.json` 验证 Key 后原子保存。私钥不落盘；提示页不含 Key，流程结束后清理。
 
-建议结构：
+成功后最多重试原读取一次。同一进程使用异步锁及代数合并并发授权；用户拒绝、超时和失败不覆盖旧凭据。只有确认未认证才打开浏览器；普通权限不足、网络故障和限流不触发授权。环境变量 Key 不自动切换认证方式。
 
-src/
-shuiyuan_mcp/
-**init**.py
-server.py
-client.py
-models.py
-config.py
-tests/
-pyproject.toml
-README.md
+Cookie 模式保留手动输入和导入，限定当前 HTTPS 站点，且仅接受适用路径和未过期的 Cookie。成功读取响应中的 Cookie 轮换会保存，避免重启后复用旧令牌。所有凭据不进入 MCP 参数或返回值。
 
-水源 API
+## 工具与接口
 
-水源基于 Discourse。
+| 工具 / 资源 | 上游接口 | 输出 |
+| --- | --- | --- |
+| `search` | `GET /search.json` | 标题、ID、作者、时间、摘要、链接和分页信息 |
+| `read_topic` | `GET /t/{id}.json`，按需补取 `/t/{id}/posts.json` | 主题信息和选定范围的回复 |
+| `read_post` | `GET /posts/{id}.json` | 原始 Markdown、回复关系、精简 retorts / polls |
+| `get_user` | `GET /u/{username}.json` | 公开资料白名单，不含 email、IP 或会话字段 |
+| `list_user_posts` | `GET /user_actions.json?filter=4,5` | 最近主题/回复和分页信息 |
+| `shuiyuan://categories` | `GET /site.json` | 可见分类 |
+| `shuiyuan://tags` | `GET /tags.json` | 可见标签 |
 
-优先调用 Discourse JSON API，不要通过 HTML 爬虫实现已有 API 能力。
+搜索参数包括 keyword、username、category、before、after、order、status、page、offset、limit、max_chars。日期为 YYYY-MM-DD；搜索页 1–10，先消耗页内 next_offset 再进入 next_page。主题 offset 为可见帖子流索引，不是楼层号；补取批次最多 20 帖。read_post 的 offset 为 Markdown 字符位置。
 
-Base URL：
+| 工具 | 默认 / 最大 limit | 默认 / 最大 max_chars |
+| --- | --- | --- |
+| search | 20 / 50 | 每条摘要 500 / 2000 |
+| read_topic | 10 / 50 | 每条正文 2000 / 10000 |
+| read_post | 不适用 | 8000 / 20000 |
+| get_user | 不适用 | 简介 2000 / 10000 |
+| list_user_posts | 20 / 50 | 每条摘要 500 / 2000 |
 
-https://shuiyuan.sjtu.edu.cn
+分类与标签分别最多 500 / 1000 条，插件字段也有固定边界；裁剪会标记 truncated 或 metadata_truncated。资源没有后续分页。
 
-MCP Tools
+## 错误与验证
 
-实现以下工具。
+区分未登录、权限不足、404、429、连接/服务端故障、超时和响应格式异常。API 不跟随重定向，不向客户端返回响应正文、凭据或完整 traceback。stdout 仅写 MCP 协议，日志写 stderr。
 
-search
+自动 HTTP 测试只用 mock；设备授权测试模拟服务端加密并验证 nonce、拒绝/过期、浏览器启动失败、凭据保存和并发恢复。stdio 测试启动真实子进程，但不访问真实水源。构建验证须检查 wheel / sdist 的许可证、文件清单及独立安装入口。
 
-搜索水源帖子/主题。
-
-使用：
-
-GET /search.json?q=...
-
-支持：
-
-- keyword
-- username
-- category
-- before
-- after
-- order
-- status
-- page
-
-将参数转换成 Discourse 搜索语法。
-
-返回精简后的：
-
-- topic_id
-- post_id
-- title
-- username
-- created_at
-- excerpt
-
-不要返回整个原始 JSON。
-
-read_topic
-
-根据 "topic_id" 获取主题和回复。
-
-使用：
-
-GET /t/{topic_id}.json
-
-支持合理的：
-
-- offset
-- limit
-- max_chars
-
-返回：
-
-id
-title
-category_id
-tags
-posts[]
-
-每条 post 保留：
-
-id
-post_number
-username
-created_at
-content
-reply_to_post_number
-
-避免超长结果导致大量 token 消耗。
-
-read_post
-
-根据 "post_id" 获取单条帖子。
-
-使用：
-
-GET /posts/{post_id}.json?include_raw=true
-
-返回：
-
-id
-topic_id
-post_number
-username
-created_at
-raw
-reply_to_post_number
-retorts
-polls
-
-如果 "retorts"、"polls"、"polls_votes" 不存在，应正常返回，不报错。
-
-retorts 精简成：
-
-{
-"emoji": "...",
-"usernames": ["..."]
-}
-
-polls 精简成：
-
-{
-"title": "...",
-"options": [
-{
-"text": "...",
-"votes": 10
-}
-]
-}
-
-get_user
-
-根据 username 获取公开用户资料。
-
-使用：
-
-GET /u/{username}.json
-
-不要返回 email 等敏感字段。
-
-list_user_posts
-
-获取用户最近的帖子/回复。
-
-使用：
-
-GET /user_actions.json?username=...&filter=4,5
-
-支持分页/limit。
-
-MCP Resources
-
-实现：
-
-shuiyuan://categories
-shuiyuan://tags
-
-分别基于：
-
-GET /site.json
-GET /tags.json
-
-Resource 保持只读。
-
-如果 MCP SDK 对 Resource 的实现明显增加复杂度，可以在 Tools 全部稳定后再实现。
-
-HTTP Client
-
-单独实现 Shuiyuan HTTP Client。
-
-要求：
-
-- async httpx
-- timeout
-- 合理 User-Agent
-- 有限连接数/并发
-- 不无限 retry
-- 对 HTTP 429 返回清晰的 rate-limit 错误
-- 5xx、timeout、connection error 做统一错误映射
-
-不要实现批量爬虫。
-
-鉴权
-
-默认允许无认证访问能够公开访问的内容。
-
-预留 Discourse User API Key 支持。
-
-通过环境变量读取：
-
-SHUIYUAN_BASE_URL=https://shuiyuan.sjtu.edu.cn
-SHUIYUAN_USER_API_KEY=
-SHUIYUAN_USER_API_CLIENT_ID=
-
-如果配置 User API Key，则按照 Discourse User API Key 机制发送认证信息。
-
-禁止：
-
-- 硬编码 Token
-- 保存 jAccount 密码
-- 自动登录 jAccount
-- 自动读取浏览器 Cookie
-- 在日志中打印完整 Token/Cookie
-
-MVP 不需要实现 User API Key 的浏览器授权流程，只需要支持用户提供已经获取的 key。
-
-安全约束
-
-默认只读。
-
-本次不要实现：
-
-- 发帖
-- 回复
-- 编辑
-- 删除
-- 上传文件
-- Chat
-- admin API
-- Data Explorer
-- 用户管理
-- 全站抓取
-- Web UI
-- Docker/Kubernetes 部署逻辑
-- 多 Discourse 站点支持
-
-MCP 返回值设计
-
-这是给 LLM 使用的 MCP，而不是普通 REST SDK。
-
-必须对 Discourse JSON 做 normalization。
-
-不要把巨大原始 JSON 原样返回。
-
-优先返回：
-
-- 对模型真正有用的字段
-- Markdown/raw 内容
-- ID
-- URL
-- 时间
-- 用户名
-- 必要元数据
-
-对于可能很长的内容提供：
-
-limit
-offset
-max_chars
-
-并设置合理默认值。
-
-错误处理
-
-至少区分：
-
-- Not Found
-- Authentication Required
-- Permission Denied
-- Rate Limited
-- Shuiyuan Unreachable
-- Timeout
-- Unexpected API Response
-
-不要把完整 Python traceback 返回给 MCP Client。
-
-所有日志写入 stderr。
-
-绝对不要向 stdout 打日志，因为 stdio transport 的 stdout 专用于 MCP protocol。
-
-CLI
-
-这是重要交付要求。
-
-在 "pyproject.toml" 中提供 CLI entry point，使项目安装后能够直接执行：
-
-uv run shuiyuan-mcp
-
-该命令：
-
-- 启动 stdio MCP Server
-- 不要求交互式终端
-- 可以由 AstrBot fork/exec
-- 配置全部通过环境变量获得
-- stdout 仅用于 MCP protocol
-- stderr 用于日志
-
-测试
-
-至少覆盖：
-
-- search query 构造
-- read_post normalization
-- read_topic normalization
-- retorts/polls 缺失情况
-- HTTP 404
-- HTTP 401/403
-- HTTP 429
-- timeout
-- response schema 异常
-
-HTTP 测试全部使用 mock。
-
-自动测试不要请求真实水源。
-
-README
-
-README 必须包含：
-
-安装
-
-uv sync
-
-启动
-
-uv run shuiyuan-mcp
-
-环境变量
-
-说明：
-
-SHUIYUAN_BASE_URL
-SHUIYUAN_USER_API_KEY
-SHUIYUAN_USER_API_CLIENT_ID
-
-MCP 能力
-
-列出所有 Tools 和 Resources。
-
-AstrBot
-
-给出：
-
-{
-"command": "uv",
-"args": [
-"--directory",
-"/AstrBot/data/mcp/shuiyuan-mcp",
-"run",
-"shuiyuan-mcp"
-]
-}
-
-不要加入任何 AstrBot 专用 Python 依赖。
-
-项目必须仍然是标准 MCP Server。
-
-开发流程
-
-开始前：
-
-1. 阅读当前仓库。
-2. 阅读 AGENTS.md / CONTRIBUTING.md（如果存在）。
-3. 检查已有实现和依赖。
-4. 给出一个简短计划。
-5. 直接开始实现，不等待确认。
-
-开发过程中：
-
-- 小步修改
-- 不做 MVP 外重构
-- 不增加无必要依赖
-- 每完成一部分就运行相关测试
-- API 行为不确定时查 Discourse 官方资料或已有开源实现，不要猜
-
-可参考：
-
-- dajiaohuang/shuiyuan-mcp
-- Okabe-Rintarou-0/Shuiyuan-Client
-- Discourse 官方 API 文档
-- MCP 官方 Python SDK
-
-参考实现只用于确认接口和数据结构，不要无脑复制。
-
-最终验收
-
-完成后必须运行：
-
-- formatter
-- linter（如果项目配置）
-- 全部 tests
-
-修复所有由本次修改导致的错误。
-
-最后给出简短交付报告：
-
-1. 实现了哪些 MCP Tools / Resources
-2. 关键文件
-3. 测试结果
-4. "uv run shuiyuan-mcp" 是否正常启动
-5. AstrBot 配置 JSON
-6. 已知限制
-
-最终产物必须能够直接通过：
-
-uv sync
-uv run shuiyuan-mcp
-
-启动，并能够作为 AstrBot 的 stdio MCP Server 使用。
+明确不实现：发帖、回复、编辑、删除、上传、Chat、管理 API、全站抓取、多进程授权协调或通用浏览器控制。

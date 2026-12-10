@@ -4,7 +4,6 @@ import asyncio
 import base64
 import json
 import secrets
-import subprocess
 import sys
 import tempfile
 import webbrowser
@@ -17,6 +16,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import __version__
 from .config import Config
 from .credentials import ApiCredentials, AuthError, save_api_credentials
 
@@ -31,19 +31,13 @@ class DeviceRequest(BaseModel):
 
 
 def open_browser(url: str, code_page: str | None = None) -> bool:
-    """Use the installed Chrome on macOS, without automation flags or a new profile."""
-    if sys.platform == "darwin":
-        return (
-            subprocess.run(
-                ["open", "-a", "Google Chrome", *([code_page] if code_page else []), url],
-                capture_output=True,
-                check=False,
-            ).returncode
-            == 0
-        )
-    if code_page:
-        webbrowser.open(code_page, new=2)
-    return webbrowser.open(url, new=2)
+    """Open both pages using the user's configured default browser on every OS."""
+    try:
+        code_opened = not code_page or webbrowser.open(code_page, new=2)
+        authorization_opened = webbrowser.open(url, new=2)
+        return code_opened and authorization_opened
+    except (webbrowser.Error, OSError):
+        return False
 
 
 def decrypt_payload(payload: object, private_key: rsa.RSAPrivateKey, nonce: str) -> str:
@@ -91,7 +85,10 @@ async def browser_login(config: Config) -> dict:
                 base_url=f"{config.base_url}/",
                 follow_redirects=False,
                 timeout=httpx.Timeout(20, connect=10),
-                headers={"Accept": "application/json", "User-Agent": "shuiyuan-mcp-lite/0.1.0"},
+                headers={
+                    "Accept": "application/json",
+                    "User-Agent": f"shuiyuan-mcp-lite/{__version__}",
+                },
             ) as http,
         ):
 
@@ -160,7 +157,7 @@ async def browser_login(config: Config) -> dict:
             if not await asyncio.to_thread(
                 open_browser, grant.verification_uri_with_request, code_page.as_uri()
             ):
-                raise AuthError("无法打开现有浏览器，请检查 Chrome 是否已安装。")
+                raise AuthError("无法打开默认浏览器，请检查系统的默认浏览器设置。")
             async with asyncio.timeout(min(config.login_timeout, grant.expires_in)):
                 while True:
                     await asyncio.sleep(grant.interval)

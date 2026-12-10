@@ -9,6 +9,7 @@ from urllib.parse import quote
 import httpx
 from pydantic import ValidationError
 
+from . import __version__
 from .config import Config
 from .credentials import (
     LOGIN_HELP,
@@ -123,7 +124,7 @@ class ShuiyuanClient:
         self._config = config
         self._cookies = cookies
         self._auth_method = "user_api_key" if config.user_api_key else "cookie"
-        headers = {"Accept": "application/json", "User-Agent": "shuiyuan-mcp-lite/0.1.0"}
+        headers = {"Accept": "application/json", "User-Agent": f"shuiyuan-mcp-lite/{__version__}"}
         if config.user_api_key:
             headers["User-Api-Key"] = config.user_api_key
             if config.user_api_client_id:

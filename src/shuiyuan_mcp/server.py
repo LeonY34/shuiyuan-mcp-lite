@@ -11,6 +11,7 @@ from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
+from . import __version__
 from .client import Order, ShuiyuanClient, Status
 from .config import Config
 
@@ -151,6 +152,9 @@ def create_server(config: Config | None = None, *, client: ShuiyuanClient | None
 
 def main() -> None:
     if len(sys.argv) > 1:
+        if sys.argv[1] in {"--version", "-V"}:
+            print(f"shuiyuan-mcp-lite {__version__}")
+            return
         if sys.argv[1] == "auth":
             from .auth import main as auth_main
 

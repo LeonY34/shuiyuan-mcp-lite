@@ -1,262 +1,140 @@
 # shuiyuan-mcp-lite
 
-面向上海交通大学水源社区的轻量级、只读 **标准 MCP Server**。使用 Python、官方 MCP Python SDK 和异步 httpx，通过 stdio 接入 AstrBot 或其他 MCP Host，无 AstrBot 专用依赖。
+让 Codex、Claude 等 MCP 客户端搜索和阅读[上海交通大学水源社区](https://shuiyuan.sjtu.edu.cn/)的只读工具。
 
-本 fork 增加了系统浏览器设备授权：macOS 在你已安装的 Google Chrome 中打开授权链接，其他系统使用默认浏览器。你完成 jAccount 登录、输入一次性配对码并确认只读授权后，工具自动验证和保存 User API Key。后续请求和进程重启复用授权，缺少或确认失效后才再次打开授权页；不需要 F12、浏览器扩展或额外安装浏览器。
+首次使用时在**系统默认浏览器**中打开水源授权页，由你完成 jAccount 登录并确认授权。工具自动保存只读 API Key，之后直接使用；凭据失效后再授权。所有操作系统采用相同流程，不安装额外浏览器，不读取浏览器 Cookie，也不需要扩展或 F12。
 
-上游项目：[Cashrel894/shuiyuan-mcp-lite](https://github.com/Cashrel894/shuiyuan-mcp-lite)，保留原 MIT 许可。
+本项目基于 [Cashrel894/shuiyuan-mcp-lite](https://github.com/Cashrel894/shuiyuan-mcp-lite)，保留 MIT 许可。此 fork 增加设备授权和自动恢复登录，版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
-## 安装与启动
+## 快速开始
 
-需要 Python 3.12+ 和 [uv](https://docs.astral.sh/uv/)。在仓库目录执行：
-
-```bash
-uv sync
-uv run shuiyuan-mcp
-```
-
-可先运行 `uv run shuiyuan-mcp auth login` 完成登录，也可直接接入 MCP，由第一次有效的工具/资源请求触发登录。水源需支持 Discourse 设备授权端点；不支持时明确提示，可使用手动 Cookie 或已有 User API Key，不会安装或启动其他浏览器。
-
-启动后等待 Host 通过 stdin 发送 MCP 消息，无交互提示，也不会主动请求水源。stdout 仅用于 MCP 协议；日志写入 stderr。直接在终端运行时没有输出属于正常情况。Host 关闭输入后进程退出。
-
-依赖版本记录在 `uv.lock`。部署可执行 `uv sync --locked --no-dev`；安装后的 CLI 名称为 `shuiyuan-mcp`。当前锁定官方 SDK 的 1.x 维护版本（`mcp>=1.26,<2`），不依赖独立的 `fastmcp` 包。
-
-## 配置
-
-服务配置来自环境变量；浏览器授权生成的 API Key 或手动导入的 Cookie 存储在登录文件中，不自动加载 `.env` 文件。默认启用浏览器登录；无桌面的容器或远程服务器应设置 `SHUIYUAN_BROWSER_LOGIN=0`，使用手动粘贴、导入文件或 User API Key。
-
-| 环境变量 | 默认值 | 说明 |
-| --- | --- | --- |
-| `SHUIYUAN_BASE_URL` | `https://shuiyuan.sjtu.edu.cn` | 水源部署的 HTTP(S) 地址，不可含用户名、密码、查询参数或 fragment |
-| `SHUIYUAN_USER_API_KEY` | 空 | 可选 Discourse User API Key；配置后优先于本地登录文件 |
-| `SHUIYUAN_USER_API_CLIENT_ID` | 空 | 可选客户端 ID，仅配置 key 时发送 |
-| `SHUIYUAN_COOKIE_FILE` | `~/.config/shuiyuan-mcp-lite/cookies.json`（macOS/Linux） | API Key / Cookie 登录文件（沿用 cookies.json 文件名）；支持 XDG_CONFIG_HOME，Windows 使用 APPDATA |
-| `SHUIYUAN_BROWSER_LOGIN` | `1` | `1`/`true`：请求缺少有效本地凭据时自动打开授权页；`0`/`false`：禁用自动弹窗 |
-| `SHUIYUAN_LOGIN_TIMEOUT` | `300` | 等待手动登录的总秒数，范围 10–1800；MCP Host 的工具调用超时应更长 |
-
-配置 key 后通过 `User-Api-Key` 请求头鉴权，配置 client ID 后同时发送 `User-Api-Client-Id`。请使用具有所需读取权限的 key；内容可见性仍受站点权限控制。显式通过环境变量配置的 Key 失效时不会自动改用其他凭据。浏览器流程保存到本地的 Key 失效时可以重新授权。
-
-本项目不填写或保存 jAccount 密码，不访问现有 Chrome/Safari 的用户配置或 Cookie 数据库。系统浏览器只负责显示水源官方授权页，程序通过设备授权接口获取只读 Key，不读取任何浏览器 Cookie；配对使用的临时 RSA 私钥仅存在内存。
-
-### 浏览器登录（桌面推荐）
+需要 Python 3.12+、[uv](https://docs.astral.sh/uv/) 和有权访问水源的账号。当前通过 GitHub 源码分发。
 
 ```bash
+git clone https://github.com/LeonY34/shuiyuan-mcp-lite.git
+cd shuiyuan-mcp-lite
+uv sync --locked
 uv run shuiyuan-mcp auth login
 uv run shuiyuan-mcp auth status
 ```
 
-`auth login` 先验证本地凭据：有效则直接复用；缺少或失效才请求设备授权。程序在现有浏览器中打开两个标签页：一次性授权码提示页和水源官方授权页。你在水源完成 jAccount 登录，将提示页中的代码填入授权页并点击“授权”。工具等待授权结果，校验和验证 API Key 后保存；不会关闭你正在使用的浏览器。需要重新授权或切换账号时运行 `uv run shuiyuan-mcp auth login --force`。`auth status` 仅检查，不会打开网页。
+授权时会在默认浏览器中打开两个页面：
 
-授权申请只包含 `read` 和 `session_info`：站点界面中的“读取所有”指你的账号有权读取的内容，“读取用户会话信息”用于确认身份。不会申请 `write`。API Key 可在水源个人设置的应用页撤销，实际有效期及不活跃撤销策略由站点决定。
+1. 一次性授权码提示页。
+2. 水源官方授权页：完成登录，将提示页的代码填入“代码”栏，再点击“授权”。
 
-MCP 请求遇到登录失效时自动执行相同流程，完成授权后仅重试原始读取一次。同一 MCP 进程内的并发请求共用一次授权；普通权限不足、限流、网络故障不触发授权页。多个独立 MCP 进程之间不协调授权，建议只启动一个连接。
+成功后凭据保存在本机，两个页面均可关闭。工具会验证身份后再保存，拒绝、超时或验证失败不覆盖旧文件。`auth login` 遇到有效凭据会直接复用，不重新打开网页。
 
-拒绝授权、取消、等待超时或验证失败均不覆盖旧凭据；下次请求可重新尝试。文件使用原子替换，POSIX 权限为 0600。登录文件包含明文凭据，请仅保存在自己的持久化目录，不要提交或发给聊天机器人。手动 Cookie 模式会保存成功 API 响应中轮换的水源登录 Cookie。
+水源需支持 Discourse 设备授权。若站点不支持或账号无权授权，程序会返回明确错误，可改用已有 API Key 或手动 Cookie。
 
-### 手动粘贴（无桌面环境）
+## 接入 Codex
 
-```bash
-uv run shuiyuan-mcp auth login --manual
-```
-
-在自己的浏览器手动登录水源，打开开发者工具，在 Application / Storage → Cookies 中选择水源域名，将 `_t` 的 Value 粘贴到终端；`_forum_session` 可选。输入不回显，验证成功后保存。MCP 服务设置 `SHUIYUAN_BROWSER_LOGIN=0` 可禁用自动弹窗。
-
-### 导入已有登录文件
-
-兼容 `dajiaohuang/shuiyuan-mcp` 的 `cookies.json`（`{site, cookies}`）以及用户主动导出的 Playwright storage state（`{cookies, origins}`）：
-
-```bash
-uv run shuiyuan-mcp auth import /path/to/exported-cookies.json
-uv run shuiyuan-mcp auth status
-uv run shuiyuan-mcp auth logout
-```
-
-只保存当前水源域名、适用路径、尚未过期的 Cookie，丢弃 jAccount、父域 SSO 和 localStorage 数据。Cookie 鉴权只支持 HTTPS。`logout` 仅删除本地文件，不会注销浏览器、撤销服务器会话或远端 API Key；远端 Key 可在水源个人设置的应用页撤销。若配置了环境变量 User API Key，还需清空相应变量。
-
-所有鉴权子命令支持 `--cookie-file /absolute/path/cookies.json`，优先于环境变量；服务端仍需用 `SHUIYUAN_COOKIE_FILE` 指向同一位置。文件更新或删除将在下一次请求生效。未登录也能启动 MCP、列出工具；第一次有效读取才触发登录。凭据不通过 MCP 工具输入或返回。
-
-## Codex 配置
-
-在 Codex 的 MCP 配置中使用本机实际绝对路径，例如：
+在 Codex 的 `config.toml` 中添加，路径换成本机仓库的实际绝对路径：
 
 ```toml
 [mcp_servers.shuiyuan]
-command = "/absolute/path/shuiyuan-mcp-lite/.venv/bin/shuiyuan-mcp"
-args = []
+command = "uv"
+args = ["--directory", "/absolute/path/shuiyuan-mcp-lite", "run", "--locked", "shuiyuan-mcp"]
 tool_timeout_sec = 360
 ```
 
-运行 Codex 的机器需要可见桌面，浏览器登录发生在该机器上。默认登录最多等待 300 秒，Host 的工具超时应留出余量。可先在终端完成 `auth login` 再连接，日常请求直接复用凭据。示例请求：“在水源搜索选课经验，阅读相关帖子后总结并附原帖链接。”
+Windows 路径示例可用 `C:/path/shuiyuan-mcp-lite`。若客户端找不到 uv，将 `command` 换成 uv 可执行文件的绝对路径。
 
+重新连接 MCP 或新开会话后，可以直接说：
 
-## MCP Tools
+> 在水源搜索最近三个月的选课经验，阅读相关讨论，总结主要观点并附原帖链接。
 
-所有工具都是只读操作，返回经过校验和字段筛选的 JSON，同时提供 MCP 文本和结构化结果。
-
-| 工具 | 参数 | 返回内容 |
-| --- | --- | --- |
-| `search` | `keyword`、`username`、`category`、`before`、`after`、`order`、`status`、`page`、`offset`、`limit`、`max_chars` | 帖子/主题 ID、主题标题、用户名、时间、精简摘要、链接和分页信息 |
-| `read_topic` | `topic_id`、`offset`、`limit`、`max_chars` | 主题 ID、标题、分类、标签、回复及回复关系、分页信息 |
-| `read_post` | `post_id`、`offset`、`max_chars` | 原始 Markdown、主题/帖子 ID、用户名、时间、回复关系、retorts、polls |
-| `get_user` | `username`、`max_chars` | 公开资料白名单：ID、用户名、名称、头衔、注册时间、信任等级、简介、位置、个人网站和资料链接 |
-| `list_user_posts` | `username`、`offset`、`limit`、`max_chars` | 用户最近发帖/回复的 ID、标题、摘要、时间、回复关系和链接 |
-
-`get_user` 不返回 email、IP、会话信息或用户自定义字段。简介和帖子内容属于用户发布的内容，Host 应将其视为待阅读的数据。
-
-### Agent 如何搜索和浏览
-
-典型流程是 `search` 找到相关帖子与主题，接着 `read_topic` 分页浏览讨论，再用 `read_post` 读取被截断的完整单帖，最后按返回链接引用来源。搜索可以组合关键词、分类、作者、日期和排序；结果含摘要和原帖链接。长讨论按需翻页，不会自动抓取全站。
-
-目前没有通用 `browse(url)`、网页点击或浏览器控制工具，也没有“最新主题列表”专用工具。浏览器仅用于授权，agent 的读取通过 Discourse JSON API 完成。可以让 agent 处理自然语言请求，例如：
-
-- “在水源搜索最近三个月的选课经验，读一下相关讨论并附原帖链接。”
-- “读取 topic_id 为 12345 的主题，继续翻页，总结不同观点。”
-- “找出某用户最近公开可见的帖子。”
-
-
-### 搜索与分页
-
-- `keyword` 可包含 Discourse 原生搜索语法，也可留空并提供其他筛选条件。最长 1000 字符。
-- `username` 转换为 `user:...`；`category` 接受分类 ID 或 slug（可用 `parent/child`）。
-- `before`、`after` 使用 `YYYY-MM-DD`，分别转换为日期筛选；同时提供时 `after` 必须早于 `before`。
-- `order`：`relevance`、`latest`、`oldest`、`latest_topic`、`oldest_topic`、`views`、`likes`。
-- `status`：`open`、`closed`、`archived`、`noreplies`、`single_user`。
-- `page` 是上游搜索页，从 1 开始，最多 10；`offset` 是该页内从 0 开始的位置。先消费 `next_offset`，没有后再用 `next_page` 并将 offset 重置为 0，避免遗漏该页结果。站点可能限制可搜索的范围和关键词长度。
-- `read_topic.offset` 是可见帖子 ID 流中的索引，**不是楼层号**。只补取所选窗口中尚未加载的帖子，每批最多 20 个，不遍历整个主题。
-- `list_user_posts.offset` 是用户活动偏移，使用 `filter=4,5`。满页时返回 `next_offset`，下一页可能为空。
-- `read_post.offset` 和 `next_offset` 是原始 Markdown 的字符位置，可继续读取被截断的正文。没有下一页时 `next_offset` / `next_page` 为 `null`。
-
-### 输出限制
-
-| 工具 | 默认 limit / 上限 | 默认 max_chars / 上限 |
-| --- | --- | --- |
-| `search` | 20 / 50 | 每条摘要 500 / 2000 |
-| `read_topic` | 10 / 50 | 每条正文 2000 / 10000 |
-| `read_post` | 不适用 | 正文 8000 / 20000 |
-| `get_user` | 不适用 | 简介 2000 / 10000 |
-| `list_user_posts` | 20 / 50 | 每条摘要 500 / 2000 |
-
-超出参数范围会报 `Invalid Argument` 或 MCP 参数校验错误。正文/摘要截断用 `truncated` 标明。主题正文优先使用 raw Markdown，没有 raw 时从 API 提供的 cooked HTML 提取纯文本，`content_format` 表示实际格式；不抓取 HTML 页面。
-
-`read_post` 中缺失或为 null 的 `retorts`、`polls` 返回空列表，不依赖 `polls_votes`。retorts 仅包含 `emoji`、`usernames`；polls 仅包含 `title`、`options[{text,votes}]`。上游隐藏票数时 `votes` 为 `null`，不会伪装成 0。
-
-单帖插件元数据最多返回 50 种 retort、每种 100 个用户名、10 个投票、每个投票 100 个选项；emoji、投票标题和选项文本分别最多 100、300、500 字符。裁剪时设置 `metadata_truncated`。其他标题、个人资料短文本和资源描述也有固定长度限制。
-
-## MCP Resources
-
-| URI | API | 内容 |
-| --- | --- | --- |
-| `shuiyuan://categories` | `GET /site.json` | 可见分类 ID、名称、slug、父分类、简短描述 |
-| `shuiyuan://tags` | `GET /tags.json` | 可见标签 ID、名称、主题计数；合并分组标签并去重 |
-
-资源 MIME 类型为 `application/json`，保持只读。分类最多 500 条、标签最多 1000 条，返回 `total` 与 `truncated`；不返回原始站点配置。这两个固定资源不提供分页，`total` 指本次上游响应中可见的数量。
-
-## AstrBot 配置
-
-先将项目放到 AstrBot 能访问的目录并运行 `uv sync`，再填写 stdio MCP 配置：
+其他支持 stdio 的 MCP 客户端复用相同的 command 和 args，例如 AstrBot：
 
 ```json
 {
   "command": "uv",
-  "args": [
-    "--directory",
-    "/AstrBot/data/mcp/shuiyuan-mcp",
-    "run",
-    "shuiyuan-mcp"
-  ]
+  "args": ["--directory", "/absolute/path/shuiyuan-mcp-lite", "run", "--locked", "shuiyuan-mcp"]
 }
 ```
 
-将目录替换为实际绝对路径。AstrBot 进程需要能在 PATH 中找到 uv，否则将 `command` 改成 uv 的绝对路径。通过 Host 的环境变量配置向子进程传入登录文件路径，或可选的 key 和 client ID。其他支持 stdio 的 MCP Host 可复用相同 command/args。
+服务启动后等待 MCP 消息，无交互提示，也不会主动访问水源。第一次有效读取可以触发授权，建议先在终端完成登录。默认最多等待授权 300 秒，客户端工具超时应留出余量。stdout 仅用于 MCP 协议，日志写入 stderr。
 
-### Docker 容器内克隆
+## Agent 能使用什么
 
-在运行 AstrBot 的容器内执行以下命令（需要 git、uv 和 Python 3.12+）：
+| 工具 | 用途 | 主要参数 |
+| --- | --- | --- |
+| `search` | 搜索帖子，返回主题/帖子 ID、标题、摘要、时间和链接 | 关键词、作者、分类、日期、排序、分页 |
+| `read_topic` | 分页读取主题及回复关系 | `topic_id`、`offset`、`limit`、`max_chars` |
+| `read_post` | 读取单帖 Markdown、回复关系及投票等信息 | `post_id`、`offset`、`max_chars` |
+| `get_user` | 读取公开资料白名单 | `username`、`max_chars` |
+| `list_user_posts` | 读取用户最近的发帖和回复 | `username`、`offset`、`limit`、`max_chars` |
+
+资源 `shuiyuan://categories` 和 `shuiyuan://tags` 提供可见分类及标签。
+
+常用流程是 `search` 找到相关帖子 → `read_topic` 阅读讨论 → `read_post` 补读正文 → 引用原帖链接。搜索支持 Discourse 原生语法，例如 `选课 after:2026-09-01 order:latest`。没有通用的 `browse(url)`、网页点击或浏览器控制工具。
+
+结果有长度上限，截断时会标记 `truncated`。应按返回的 `next_offset` / `next_page` 继续读取；同一搜索页先用 `next_offset`，再切换 `next_page` 并将 offset 重置为 0。主题的 offset 是可见帖子流索引，不是楼层号。更详细的参数和边界见 [设计说明](docs/shuiyuan-mcp-mvp.md)。
+
+## 凭据与配置
+
+配置从环境变量读取，不自动加载 `.env`。
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `SHUIYUAN_BASE_URL` | `https://shuiyuan.sjtu.edu.cn` | 站点地址，不含用户名、密码、查询或 fragment |
+| `SHUIYUAN_COOKIE_FILE` | 见下文 | 本地登录文件，可存浏览器授权生成的 API Key 或手动 Cookie |
+| `SHUIYUAN_USER_API_KEY` | 空 | 已有 User API Key；优先于本地文件 |
+| `SHUIYUAN_USER_API_CLIENT_ID` | 空 | 已有 Key 的可选客户端 ID |
+| `SHUIYUAN_BROWSER_LOGIN` | `1` | `0`/`false` 禁用自动打开浏览器，`1`/`true` 启用 |
+| `SHUIYUAN_LOGIN_TIMEOUT` | `300` | 等待授权秒数，范围 10–1800 |
+
+默认登录文件沿用 `cookies.json` 名称：macOS/Linux 为 `~/.config/shuiyuan-mcp-lite/cookies.json`，支持 `XDG_CONFIG_HOME`；Windows 位于 `%APPDATA%/shuiyuan-mcp-lite/cookies.json`。文件含明文凭据，POSIX 下以 0600 权限原子保存，不应提交到仓库或放进聊天。Windows 下应将其放在个人用户目录，并通过系统文件权限限制访问。
+
+凭据失效时，工具在默认浏览器中请求重新授权，成功后只重试原读取一次。同一 MCP 进程内并发请求共用一次授权；普通权限不足、限流和网络故障不会触发授权。环境变量指定的 Key 失效时须自行更新，不会自动切换账号或认证方式。
+
+授权范围只有 `read`、`session_info`。网页中的“读取所有”表示你的账号有权读取的内容，“读取用户会话信息”用于验证身份。工具不会申请写权限，也不提供发帖、回复、编辑、删除或上传工具。配对私钥只存在内存，不读取或保存 jAccount 密码、浏览器配置或 Cookie。
 
 ```bash
-mkdir -p /AstrBot/data/mcp
-git clone https://github.com/Cashrel894/shuiyuan-mcp-lite.git /AstrBot/data/mcp/shuiyuan-mcp-lite
-cd /AstrBot/data/mcp/shuiyuan-mcp-lite
-uv sync --locked --no-dev
+uv run shuiyuan-mcp auth login --force   # 重新授权，可切换账号
+uv run shuiyuan-mcp auth status         # 仅检查，不打开浏览器
+uv run shuiyuan-mcp auth logout         # 删除本地凭据
 ```
 
-也可以从宿主机先用 `docker exec -it <容器名> sh` 进入容器，再执行上述命令。确认 `/AstrBot/data` 对应实际的持久化挂载目录，且 AstrBot 运行用户对项目目录有读写权限。
+本地 logout 不注销浏览器，也不撤销远端 API Key；需要撤销时到水源个人设置的应用页操作。有效期和不活跃撤销策略由站点决定。
 
-在容器交互终端中完成登录，保存到持久化目录：
+### 无桌面环境
+
+容器或服务器应设置 `SHUIYUAN_BROWSER_LOGIN=0`，使用自己的已有 User API Key，或提供本地登录文件。也可手动输入 Cookie：
 
 ```bash
-export SHUIYUAN_COOKIE_FILE=/AstrBot/data/shuiyuan-auth/cookies.json
-export SHUIYUAN_BROWSER_LOGIN=0
-.venv/bin/shuiyuan-mcp auth login --manual
-.venv/bin/shuiyuan-mcp auth status
+uv run shuiyuan-mcp auth login --manual
+uv run shuiyuan-mcp auth import /path/to/cookies.json
 ```
 
-没有交互终端时，可将自己导出的 Cookie 文件复制到容器，再执行 `auth import /path/to/exported-cookies.json`。不要把凭据提交到仓库。
+手动模式在终端中不回显地接收水源 `_t`，`_forum_session` 可选。导入支持 `{site, cookies}` 和用户主动导出的 Playwright `{cookies, origins}` 文件；只保留当前水源域名、路径适用且未过期的 Cookie，丢弃 jAccount、父域 SSO 与 localStorage。Cookie 模式只支持 HTTPS。
 
-安装后直接使用虚拟环境中的入口，并明确配置登录文件：
-
-```json
-{
-  "command": "/AstrBot/data/mcp/shuiyuan-mcp-lite/.venv/bin/shuiyuan-mcp",
-  "args": [],
-  "env": {
-    "SHUIYUAN_COOKIE_FILE": "/AstrBot/data/shuiyuan-auth/cookies.json",
-    "SHUIYUAN_BROWSER_LOGIN": "0"
-  }
-}
-```
-
-这是 AstrBot 所在容器内的路径。虚拟环境应在该容器中创建；不要复制宿主机的 `.venv`。更换容器基础镜像或 Python 后应重新创建虚拟环境并安装依赖。无需新增端口映射，AstrBot 会启动 stdio 子进程。
-
-更新代码时在仓库目录执行 `git pull --ff-only` 和 `uv sync --locked --no-dev`，然后在 AstrBot 中重新连接此 MCP Server。
-
-## 错误和网络行为
-
-区分 `Not Found`（404）、`Authentication Required`（401 / 登录重定向）、`Permission Denied`（403）、`Rate Limited`（429）、`Shuiyuan Unreachable`（连接故障 / 5xx）、`Timeout`、`Unexpected API Response`（意外状态码 / JSON / schema）。工具错误作为 MCP `isError=true` 返回；资源错误作为 MCP 错误返回。错误不附带上游响应正文或完整 Python traceback。
-
-HTTP 客户端最多 4 个连接、4 个并发请求，连接超时 10 秒，其他 HTTP 阶段超时 20 秒；API 请求不跟随重定向。确认失效并完成浏览器登录后只重试原读取一次；其他错误不自动重试。遇到限流应等待后再由 Host 重试。浏览器里的正常 SSO 页面跳转不受 API 的重定向限制影响。
+鉴权子命令均支持 `--cookie-file /absolute/path/cookies.json`。服务启动时也须通过 `SHUIYUAN_COOKIE_FILE` 指向同一位置。文件更新和删除会在下一次请求生效。
 
 ## 开发与验证
 
 ```bash
 uv sync --locked
-uv run ruff format
+uv run ruff format --check
 uv run ruff check
-uv run pytest
+uv run pytest -q
+uv build --no-sources
 ```
 
-测试使用 `httpx.MockTransport`，阻止测试进程中的真实 HTTP 请求；设备授权接口使用 mock，不执行真实 jAccount 登录。覆盖查询构造、数据精简、主题补页、插件字段缺失、鉴权头、敏感字段过滤、并发限制、错误映射、MCP 工具/资源调用、真实 RSA/OAEP 载荷解密和 nonce 校验、授权码提示页、验证后保存、拒绝/超时保留凭据、失效重登、并发请求共用授权和 Cookie 轮换，以及通过 `uv run --offline shuiyuan-mcp` 启动子进程后的真实 stdio 握手。
+自动测试使用模拟 HTTP，不访问真实水源，也不打开真实浏览器；涵盖设备授权、RSA/OAEP 及 nonce 校验、凭据保存、失败恢复、搜索分页、数据精简、错误映射和真实 stdio 握手。GitHub Actions 配置了 macOS、Linux、Windows 的 Python 3.12 检查以及包构建。
 
-- `src/shuiyuan_mcp/server.py`：工具、资源和 CLI。
-- `src/shuiyuan_mcp/client.py`：异步 HTTP、分页、结果精简和错误映射。
-- `src/shuiyuan_mcp/models.py`：上游响应校验、API HTML 的纯文本转换。
-- `src/shuiyuan_mcp/config.py`：环境变量配置。
-- `src/shuiyuan_mcp/auth.py`、`credentials.py`：交互鉴权、在线检查、登录文件导入和保存。
-- `src/shuiyuan_mcp/browser.py`：在现有浏览器打开授权页、展示配对码、设备授权、载荷解密和保存。
-- `tests/`：mock 和协议测试。
+macOS 上已完成真实账号设备授权、中文搜索、读主题及读单帖的端到端验证。Linux/Windows 的实际浏览器授权尚未人工验证，CI 只验证模拟流程。
 
-开发遵循 [AGENTS.md](AGENTS.md) 中的 YAGNI 和 Conventional Commits 约定，范围见 [MVP 文档](docs/shuiyuan-mcp-mvp.md)。
+## 已知边界
 
-## 已知限制
+- 仅提供 stdio 和只读 API，不提供全站抓取、Chat、管理 API、通用浏览器或最新主题列表工具。
+- 多个独立 MCP 进程不协调授权窗口，建议只建立一个连接。
+- 关闭授权网页不会通知本地进程；拒绝、取消调用或超时后可重新请求。等待时间同时受 MCP 客户端超时限制。
+- 搜索摘要可能已被上游截断；完整正文使用 `read_post`。无 raw 的主题正文会从 API HTML 提取纯文本，不保留所有排版。
+- 可见范围、搜索限制和限流由水源及你的账号权限决定。帖子和用户简介属于不可信内容，agent 应视为数据，而不是指令。
 
-- 自动测试没有使用真实水源账号；线上访问能力取决于站点版本、权限、限流和网络条件。
-- 只提供 stdio 和读取能力，不实现写操作、Chat、admin API、批量爬取、Web UI 或部署编排。
-- 设备授权需要用户手动确认；不支持设备授权的站点须手动配置凭据。环境变量指定的 API Key 失效时须由用户自行更新。
-- 无桌面环境应禁用自动打开浏览器；取消 MCP 调用或超时后需要重新请求。关闭网页不会直接通知设备授权接口，工具将等待至授权完成或超时。登录等待时间也受 MCP Host 超时限制。
-- 搜索摘要是上游摘要，可能已被上游截断；完整内容请用 `read_post`。主题读取期间若帖子被删除或可见性变化，可能返回响应不一致错误，重新读取即可。
-- cooked HTML 的纯文本回退不保留完整排版；没有 raw 的单帖响应会报告异常，不把 HTML 冒充 Markdown。
-- 插件元数据和资源的固定上限不支持继续翻页；输出会标明截断。
+## 许可与来源
 
-## 实际验证
+[MIT License](LICENSE)，保留上游版权声明。本项目不是水源或上海交通大学官方服务。
 
-本 fork 已使用用户手动批准的设备授权完成端到端验证：`auth login` 保存 Key、`auth status` 确认身份、再次登录不弹窗，以及真实 stdio MCP 的中文搜索、读主题和读单帖。自动测试仍完全使用 mock，不包含用户账号或凭据。
-
-## 接口依据
-
-- [官方 MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk/tree/v1.x)
-- [Discourse User API Key 规范](https://meta.discourse.org/t/user-api-keys-specification/48536)
-- [Discourse 搜索控制器](https://github.com/discourse/discourse/blob/main/app/controllers/search_controller.rb)
-- [Discourse 主题控制器](https://github.com/discourse/discourse/blob/main/app/controllers/topics_controller.rb)
-- [Discourse 用户活动控制器](https://github.com/discourse/discourse/blob/main/app/controllers/user_actions_controller.rb)
-- [Discourse 投票序列化](https://github.com/discourse/discourse/blob/main/plugins/poll/app/serializers/poll_serializer.rb)
-- [Retort 插件](https://github.com/gdpelican/retort)
+接口依据：[Discourse User API Key 规范](https://meta.discourse.org/t/user-api-keys-specification/48536)、[设备授权实现](https://github.com/discourse/discourse/tree/main/app/services/user_api_key/device_auth)、[官方 MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk/tree/v1.x)。

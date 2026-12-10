@@ -1,8 +1,10 @@
 [project]
 name = "shuiyuan-mcp-lite"
-version = "0.1.0"
+version = "0.2.0"
 description = "A small read-only stdio MCP server for Shuiyuan"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "mcp>=1.26,<2",
@@ -15,11 +17,21 @@ dependencies = [
 shuiyuan-mcp = "shuiyuan_mcp.server:main"
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27,<2"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/shuiyuan_mcp"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "src", "tests", "docs", "README.md", "LICENSE", "CHANGELOG.md",
+    "AGENTS.md", "pyproject.toml", "uv.lock",
+]
+
+[project.urls]
+Repository = "https://github.com/LeonY34/shuiyuan-mcp-lite"
+Changelog = "https://github.com/LeonY34/shuiyuan-mcp-lite/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 dev = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "ruff>=0.11,<1"]

@@ -1,4 +1,4 @@
-"""Scoped Cookie files, compatible with dajiaohuang/shuiyuan-mcp exports."""
+"""Local API Key and scoped Cookie storage, with atomic credential replacement."""
 
 import json
 import os
@@ -124,7 +124,7 @@ def read_document(path: Path) -> object:
         with path.open("rb") as stream:
             raw = stream.read(1024 * 1024 + 1)
         if len(raw) > 1024 * 1024:
-            raise AuthError("登录文件过大，请仅导出 Cookie 数据。")
+            raise AuthError("登录文件过大，请仅保留凭据数据。")
         return json.loads(raw)
     except FileNotFoundError:
         raise AuthError("尚未找到登录文件。" + LOGIN_HELP) from None

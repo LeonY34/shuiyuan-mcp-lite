@@ -1,11 +1,13 @@
 import asyncio
 import base64
 import json
+import os
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 import httpx
 import pytest
@@ -99,11 +101,12 @@ def device_flow(tmp_path, monkeypatch):
 
     def opened(url, code_page):
         state.opened.append(url)
-        path = Path(unquote(urlsplit(code_page).path))
+        path = Path(url2pathname(urlsplit(code_page).path))
         state.code_paths.append(path)
         assert "TEST-CODE" in path.read_text()
         assert "SECRET" not in path.read_text()
-        assert path.stat().st_mode & 0o777 == 0o600
+        if os.name == "posix":
+            assert path.stat().st_mode & 0o777 == 0o600
         return True
 
     state.opener = Mock(side_effect=opened)
@@ -125,7 +128,7 @@ def device_flow(tmp_path, monkeypatch):
     return state
 
 
-async def test_device_authorization_opens_chrome_and_saves_verified_key(device_flow, capsys):
+async def test_device_authorization_opens_browser_and_saves_verified_key(device_flow, capsys):
     state = device_flow
     result = await browser.browser_login(state.config)
     assert result["username"] == "alice"
@@ -133,7 +136,8 @@ async def test_device_authorization_opens_chrome_and_saves_verified_key(device_f
     assert credentials.key == "API-SECRET"
     assert "SECRET" not in repr(credentials)
     assert credentials.client_id
-    assert state.config.cookie_file.stat().st_mode & 0o777 == 0o600
+    if os.name == "posix":
+        assert state.config.cookie_file.stat().st_mode & 0o777 == 0o600
     assert state.opened == [state.url]
     assert all(not path.exists() for path in state.code_paths)
     assert len(state.requests) == 3
@@ -211,12 +215,26 @@ async def test_http_site_never_opens_browser(device_flow):
     device_flow.opener.assert_not_called()
 
 
-def test_macos_opens_installed_chrome_without_profile_flags(monkeypatch):
-    monkeypatch.setattr(browser.sys, "platform", "darwin")
-    run = Mock(return_value=SimpleNamespace(returncode=0))
-    monkeypatch.setattr(browser.subprocess, "run", run)
+@pytest.mark.parametrize("platform", ["darwin", "win32", "linux"])
+def test_every_platform_uses_default_browser(monkeypatch, platform):
+    monkeypatch.setattr(browser.sys, "platform", platform)
+    opened = Mock(return_value=True)
+    monkeypatch.setattr(browser.webbrowser, "open", opened)
     assert browser.open_browser(SITE, "file:///tmp/code.html")
-    assert run.call_args.args[0] == ["open", "-a", "Google Chrome", "file:///tmp/code.html", SITE]
+    assert [call.args[0] for call in opened.call_args_list] == ["file:///tmp/code.html", SITE]
+    assert all(call.kwargs == {"new": 2} for call in opened.call_args_list)
+
+
+@pytest.mark.parametrize("results", [(False, True), (True, False)])
+def test_failed_browser_page_is_reported(monkeypatch, results):
+    monkeypatch.setattr(browser.webbrowser, "open", Mock(side_effect=results))
+    assert not browser.open_browser(SITE, "file:///tmp/code.html")
+
+
+@pytest.mark.parametrize("error", [OSError("SECRET"), browser.webbrowser.Error("SECRET")])
+def test_browser_launch_error_does_not_escape(monkeypatch, error):
+    monkeypatch.setattr(browser.webbrowser, "open", Mock(side_effect=error))
+    assert not browser.open_browser(SITE)
 
 
 def test_saved_key_scope_and_invalid_file(tmp_path):

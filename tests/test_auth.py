@@ -198,3 +198,10 @@ def test_cli_override_logout(credentials, monkeypatch, capsys):
     assert not config.cookie_file.exists()
     output = capsys.readouterr()
     assert not output.out and "TEST-SECRET" not in output.err
+
+
+def test_cli_rejects_conflicting_login_modes(capsys):
+    with pytest.raises(SystemExit) as exc:
+        auth.main(["login", "--manual", "--force"])
+    assert exc.value.code == 2
+    assert not capsys.readouterr().out

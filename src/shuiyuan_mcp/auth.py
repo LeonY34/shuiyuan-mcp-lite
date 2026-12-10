@@ -71,7 +71,7 @@ async def run_command(args, config: Config) -> None:
                     print(f"登录仍有效：{result['username']}，无需打开浏览器。", file=sys.stderr)
                     return
             if config.user_api_key:
-                raise AuthError("已配置 User API Key；如需改用浏览器 Cookie，请先清空该变量。")
+                raise AuthError("已配置环境变量 User API Key；如需浏览器授权，请先清空该变量。")
             from .browser import browser_login
 
             await browser_login(config)
@@ -94,7 +94,7 @@ async def run_command(args, config: Config) -> None:
             print("注意：MCP 将优先使用已配置的 User API Key。", file=sys.stderr)
     elif args.action == "logout":
         await asyncio.to_thread(config.cookie_file.unlink, missing_ok=True)
-        print("已删除本地 Cookie 文件；未注销浏览器或撤销服务器会话。", file=sys.stderr)
+        print("已删除本地登录文件；未撤销远端 API Key 或浏览器会话。", file=sys.stderr)
         if config.user_api_key:
             print("User API Key 仍已配置，若需停止访问请同时清空该环境变量。", file=sys.stderr)
 
@@ -102,15 +102,16 @@ async def run_command(args, config: Config) -> None:
 def main(argv: list[str]) -> None:
     parser = argparse.ArgumentParser(prog="shuiyuan-mcp auth", description="水源登录与鉴权管理")
     commands = parser.add_subparsers(dest="action", required=True)
-    login_parser = commands.add_parser("login", help="复用有效登录态，失效时打开浏览器手动登录")
-    login_parser.add_argument("--manual", action="store_true", help="改用终端粘贴 Cookie")
-    login_parser.add_argument("--force", action="store_true", help="强制打开新的登录窗口")
+    login_parser = commands.add_parser("login", help="复用有效凭据，失效时在默认浏览器中授权")
+    login_mode = login_parser.add_mutually_exclusive_group()
+    login_mode.add_argument("--manual", action="store_true", help="改用终端粘贴 Cookie")
+    login_mode.add_argument("--force", action="store_true", help="重新请求浏览器授权（可切换账号）")
     import_parser = commands.add_parser("import", help="验证并导入 Cookie JSON（适合 Docker）")
     import_parser.add_argument(
         "source", type=Path, help="cookies.json 或 Playwright storage state 文件"
     )
     commands.add_parser("status", help="在线检查当前登录态，不显示凭据")
-    commands.add_parser("logout", help="删除本地 Cookie 文件")
+    commands.add_parser("logout", help="删除本地凭据，不撤销远端授权")
     for subparser in (
         login_parser,
         import_parser,
