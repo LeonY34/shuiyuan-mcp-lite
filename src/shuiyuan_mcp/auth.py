@@ -1,4 +1,4 @@
-"""Explicit user-operated login commands; never run by the MCP tool interface."""
+"""Login CLI and verification shared with the user-operated browser flow."""
 
 import argparse
 import asyncio
@@ -16,7 +16,9 @@ from .credentials import AuthError, load_cookies, save_cookies, select_cookies
 
 
 async def verify(config: Config, cookies=None) -> dict:
-    async with aclosing(ShuiyuanClient(config, cookies=cookies)) as client:
+    async with aclosing(
+        ShuiyuanClient(replace(config, browser_login=False), cookies=cookies)
+    ) as client:
         return await client.auth_status()
 
 
@@ -56,6 +58,24 @@ async def run_command(args, config: Config) -> None:
         result = await verify(config)
         print(f"已登录：{result['username']}（{result['method']}）", file=sys.stderr)
     elif args.action == "login":
+        if not getattr(args, "manual", False):
+            if not getattr(args, "force", False):
+                try:
+                    result = await verify(config)
+                except ShuiyuanError as exc:
+                    if exc.code != "Authentication Required":
+                        raise
+                    if config.user_api_key:
+                        raise
+                else:
+                    print(f"登录仍有效：{result['username']}，无需打开浏览器。", file=sys.stderr)
+                    return
+            if config.user_api_key:
+                raise AuthError("已配置 User API Key；如需改用浏览器 Cookie，请先清空该变量。")
+            from .browser import browser_login
+
+            await browser_login(config)
+            return
         cookies = args.cookies
         result = await verify(replace(config, user_api_key="", user_api_client_id=""), cookies)
         await asyncio.to_thread(save_cookies, config.cookie_file, config.base_url, cookies)
@@ -82,7 +102,9 @@ async def run_command(args, config: Config) -> None:
 def main(argv: list[str]) -> None:
     parser = argparse.ArgumentParser(prog="shuiyuan-mcp auth", description="水源登录与鉴权管理")
     commands = parser.add_subparsers(dest="action", required=True)
-    login_parser = commands.add_parser("login", help="引导粘贴水源登录凭据，验证后保存")
+    login_parser = commands.add_parser("login", help="复用有效登录态，失效时打开浏览器手动登录")
+    login_parser.add_argument("--manual", action="store_true", help="改用终端粘贴 Cookie")
+    login_parser.add_argument("--force", action="store_true", help="强制打开新的登录窗口")
     import_parser = commands.add_parser("import", help="验证并导入 Cookie JSON（适合 Docker）")
     import_parser.add_argument(
         "source", type=Path, help="cookies.json 或 Playwright storage state 文件"
@@ -103,7 +125,7 @@ def main(argv: list[str]) -> None:
         config = Config.from_env()
         if args.cookie_file:
             config = replace(config, cookie_file=args.cookie_file.expanduser())
-        if args.action == "login":
+        if args.action == "login" and args.manual:
             args.cookies = prompt_cookies(config)
         asyncio.run(run_command(args, config))
     except (AuthError, ShuiyuanError, ValueError) as exc:

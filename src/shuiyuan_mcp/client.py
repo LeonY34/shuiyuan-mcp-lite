@@ -10,7 +10,7 @@ import httpx
 from pydantic import ValidationError
 
 from .config import Config
-from .credentials import LOGIN_HELP, AuthError, Cookie, cookie_header, load_cookies
+from .credentials import LOGIN_HELP, AuthError, Cookie, cookie_header, load_cookies, save_cookies
 from .models import (
     APIModel,
     CurrentSession,
@@ -128,11 +128,75 @@ class ShuiyuanClient:
             transport=transport,
         )
         self._semaphore = asyncio.Semaphore(4)
+        self._login_lock = asyncio.Lock()
+        self._login_generation = 0
+        self._login_error: ShuiyuanError | None = None
 
     async def aclose(self) -> None:
         await self._http.aclose()
 
     async def _get[T: APIModel](self, path: str, model: type[T], params=None) -> T:
+        generation = self._login_generation
+        try:
+            return await self._get_once(path, model, params)
+        except ShuiyuanError as exc:
+            if (
+                not self._config.browser_login
+                or self._config.user_api_key
+                or self._cookies is not None
+                or exc.code not in {"Authentication Required", "Permission Denied"}
+            ):
+                raise
+            await self._recover_login(generation, exc)
+        # Exactly one retry, after a verified login or another concurrent request's recovery.
+        return await self._get_once(path, model, params)
+
+    async def _recover_login(self, generation: int, original: ShuiyuanError) -> None:
+        from .browser import browser_login
+
+        async with self._login_lock:
+            if self._login_generation != generation:
+                if self._login_error is not None:
+                    raise self._login_error
+                return
+            try:
+                # 403 can mean a genuinely restricted topic. Only confirmed expiry opens a window.
+                session = await self._get_once(
+                    "/session/current.json", CurrentSession, persist_cookies=False
+                )
+            except ShuiyuanError as exc:
+                if exc.code != "Authentication Required":
+                    raise original from None
+            else:
+                if session.current_user is not None:
+                    if original.code == "Permission Denied":
+                        raise original
+                    # Another process or a rotated token may already have repaired the session.
+                    return
+            try:
+                await browser_login(self._config)
+            except AuthError as exc:
+                self._login_error = ShuiyuanError("Authentication Required", str(exc))
+                raise self._login_error from None
+            except OSError:
+                self._login_error = ShuiyuanError(
+                    "Authentication Required", "无法保存登录文件，请检查目录和权限。"
+                )
+                raise self._login_error from None
+            except ShuiyuanError as exc:
+                self._login_error = exc
+                raise
+            except asyncio.CancelledError:
+                self._login_error = ShuiyuanError("Authentication Required", "登录操作已取消。")
+                raise
+            else:
+                self._login_error = None
+            finally:
+                self._login_generation += 1
+
+    async def _get_once[T: APIModel](
+        self, path: str, model: type[T], params=None, *, persist_cookies: bool = True
+    ) -> T:
         async with self._semaphore:
             headers = {}
             if not self._config.user_api_key:
@@ -162,6 +226,16 @@ class ShuiyuanClient:
             404: ("Not Found", "requested content was not found"),
             429: ("Rate Limited", "Shuiyuan rate limit reached; wait before retrying"),
         }
+        # Discourse's session/current action returns an empty 404 for anonymous users.
+        if response.status_code == 404 and path == "/session/current.json":
+            raise ShuiyuanError("Authentication Required", "水源登录已失效。" + LOGIN_HELP)
+        if response.status_code == 403:
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = None
+            if isinstance(payload, dict) and payload.get("error_type") == "not_logged_in":
+                raise ShuiyuanError("Authentication Required", "水源要求重新登录。" + LOGIN_HELP)
         if response.status_code in codes:
             raise ShuiyuanError(*codes[response.status_code])
         if response.status_code >= 500:
@@ -173,11 +247,60 @@ class ShuiyuanClient:
         if response.status_code != 200:
             raise ShuiyuanError("Unexpected API Response", f"HTTP {response.status_code}")
         try:
-            return model.model_validate(response.json())
+            result = model.model_validate(response.json())
         except (ValueError, ValidationError):
             raise ShuiyuanError(
                 "Unexpected API Response", "invalid JSON or unexpected response schema"
             ) from None
+        if (
+            persist_cookies
+            and not self._config.user_api_key
+            and self._cookies is None
+            and response.cookies
+        ):
+            await self._save_rotated_cookies(cookies, response)
+        return result
+
+    async def _save_rotated_cookies(self, original: list[Cookie], response: httpx.Response) -> None:
+        # Persist a rotated forum token so restarting the MCP does not resurrect an old one.
+        from .credentials import select_cookies
+
+        try:
+            updates = [
+                Cookie(
+                    name=c.name,
+                    value=c.value,
+                    domain=c.domain,
+                    path=c.path or "/",
+                    expires=float(c.expires) if c.expires is not None else -1,
+                    secure=c.secure,
+                )
+                for c in response.cookies.jar
+                if c.name in {"_t", "_forum_session"}
+                and c.domain.lstrip(".") == httpx.URL(self.base_url).host
+            ]
+        except ValueError:
+            return
+        if not updates:
+            return
+        async with self._login_lock:
+            try:
+                current = await asyncio.to_thread(
+                    load_cookies, self._config.cookie_file, self.base_url
+                )
+                if cookie_header(current) != cookie_header(original):
+                    return  # A newer login or response has already updated this file.
+                names = {c.name for c in updates}
+                merged = [c for c in current if c.name not in names] + updates
+                selected = select_cookies(
+                    {"cookies": [c.model_dump() for c in merged]}, self.base_url
+                )
+                await asyncio.to_thread(
+                    save_cookies, self._config.cookie_file, self.base_url, selected
+                )
+            except (AuthError, OSError):
+                # Never turn a successful read into a repeated login or leak Set-Cookie values.
+                return
 
     async def auth_status(self) -> dict:
         session = await self._get("/session/current.json", CurrentSession)

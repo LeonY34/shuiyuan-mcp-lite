@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import httpx
 import pytest
 
@@ -24,9 +26,12 @@ def post():
 async def client_factory():
     clients = []
 
-    def create(handler, config=None):
+    def create(handler, config=None, *, browser_login=False):
         client = ShuiyuanClient(
-            config or Config(base_url="https://shuiyuan.invalid", user_api_key="test-key"),
+            replace(
+                config or Config(base_url="https://shuiyuan.invalid", user_api_key="test-key"),
+                browser_login=browser_login,
+            ),
             transport=httpx.MockTransport(handler),
         )
         clients.append(client)

@@ -4,7 +4,12 @@ version = "0.1.0"
 description = "A small read-only stdio MCP server for Shuiyuan"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = ["mcp>=1.26,<2", "httpx>=0.28,<1", "pydantic>=2.11,<3"]
+dependencies = [
+    "mcp>=1.26,<2",
+    "httpx>=0.28,<1",
+    "pydantic>=2.11,<3",
+    "playwright>=1.56,<2",
+]
 
 [project.scripts]
 shuiyuan-mcp = "shuiyuan_mcp.server:main"

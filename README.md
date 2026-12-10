@@ -2,16 +2,21 @@
 
 面向上海交通大学水源社区的轻量级、只读 **标准 MCP Server**。使用 Python、官方 MCP Python SDK 和异步 httpx，通过 stdio 接入 AstrBot 或其他 MCP Host，无 AstrBot 专用依赖。
 
+本 fork 增加了桌面浏览器登录：首次请求时弹出独立 Chromium 窗口，由你手动完成 jAccount 登录，验证成功后保存水源 Cookie。后续请求和进程重启复用登录态，仅在缺少凭据或确认失效后重新打开窗口；不需要 F12。
+
+上游项目：[Cashrel894/shuiyuan-mcp-lite](https://github.com/Cashrel894/shuiyuan-mcp-lite)，保留原 MIT 许可。
+
 ## 安装与启动
 
 需要 Python 3.12+ 和 [uv](https://docs.astral.sh/uv/)。在仓库目录执行：
 
 ```bash
 uv sync
+uv run playwright install chromium
 uv run shuiyuan-mcp
 ```
 
-首次使用先运行 `uv run shuiyuan-mcp auth login` 完成鉴权配置。
+可先运行 `uv run shuiyuan-mcp auth login` 完成登录，也可直接接入 MCP，由第一次有效的工具/资源请求触发登录。安装 Chromium 是一次性的；更新 Playwright 后可能需要重新安装对应浏览器。
 
 启动后等待 Host 通过 stdin 发送 MCP 消息，无交互提示，也不会主动请求水源。stdout 仅用于 MCP 协议；日志写入 stderr。直接在终端运行时没有输出属于正常情况。Host 关闭输入后进程退出。
 
@@ -19,29 +24,41 @@ uv run shuiyuan-mcp
 
 ## 配置
 
-服务配置来自环境变量；Cookie 凭据存储在登录文件中，不自动加载 `.env` 文件。水源帖子需要登录权限，未配置有效凭据时工具会提示先登录，不再尝试匿名读取。
+服务配置来自环境变量；Cookie 凭据存储在登录文件中，不自动加载 `.env` 文件。默认启用浏览器登录；无桌面的容器或远程服务器应设置 `SHUIYUAN_BROWSER_LOGIN=0`，使用手动粘贴、导入文件或 User API Key。
 
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `SHUIYUAN_BASE_URL` | `https://shuiyuan.sjtu.edu.cn` | 水源部署的 HTTP(S) 地址，不可含用户名、密码、查询参数或 fragment |
 | `SHUIYUAN_USER_API_KEY` | 空 | 可选 Discourse User API Key；配置后优先于 Cookie 文件 |
 | `SHUIYUAN_USER_API_CLIENT_ID` | 空 | 可选客户端 ID，仅配置 key 时发送 |
-| `SHUIYUAN_COOKIE_FILE` | `~/.config/shuiyuan-mcp-lite/cookies.json`（Linux） | 用户提供的水源登录文件；支持 XDG_CONFIG_HOME，Windows 使用 APPDATA |
+| `SHUIYUAN_COOKIE_FILE` | `~/.config/shuiyuan-mcp-lite/cookies.json`（macOS/Linux） | 水源登录文件；支持 XDG_CONFIG_HOME，Windows 使用 APPDATA |
+| `SHUIYUAN_BROWSER_LOGIN` | `1` | `1`/`true`：请求缺少有效 Cookie 时自动打开浏览器；`0`/`false`：禁用自动弹窗 |
+| `SHUIYUAN_LOGIN_TIMEOUT` | `300` | 等待手动登录的总秒数，范围 10–1800；MCP Host 的工具调用超时应更长 |
 
-配置 key 后通过 `User-Api-Key` 请求头鉴权，配置 client ID 后同时发送 `User-Api-Client-Id`。请使用具有所需读取权限的 key；内容可见性仍受站点权限控制。登录失效时会提示重新登录，不会自动操作 jAccount。
+配置 key 后通过 `User-Api-Key` 请求头鉴权，配置 client ID 后同时发送 `User-Api-Client-Id`。请使用具有所需读取权限的 key；内容可见性仍受站点权限控制。配置 Key 时不会因失败自动改用 Cookie 或打开浏览器。
 
-本项目不保存 jAccount 密码、不自动读取浏览器 Cookie、不硬编码或记录完整凭据。
+本项目不填写或保存 jAccount 密码，不访问现有 Chrome/Safari 的用户配置或 Cookie 数据库。仅从本工具打开的独立浏览器会话获取水源域名下的 Cookie；jAccount Cookie 和 localStorage 不写入凭据文件。
 
-### 首次登录（推荐，容器也可用）
+### 浏览器登录（桌面推荐）
 
 ```bash
 uv run shuiyuan-mcp auth login
 uv run shuiyuan-mcp auth status
 ```
 
-登录命令提供中文步骤：在自己的浏览器手动登录水源，按 F12 打开开发者工具，在 Application（应用）或 Storage（存储）的 Cookies 下选择水源域名，复制 `_t` 的 Value，粘贴到终端。还可输入 `_forum_session`（可选）。输入不回显，也不放入命令行参数；不要将 Cookie 发给聊天机器人。
+`auth login` 先验证本地登录态：有效则直接复用；缺少或失效才打开独立 Chromium 窗口。你在窗口中完成水源/jAccount 登录（包括验证码或 MFA），程序通过 `GET /session/current.json` 确认身份，再保存水源 Cookie 并关闭窗口。需要切换账号时运行 `uv run shuiyuan-mcp auth login --force`。`auth status` 仅检查，不会弹窗。
 
-命令通过 `GET /session/current.json` 验证身份，成功后才保存登录文件；失败不会覆盖旧文件。文件使用原子替换，POSIX 权限为 0600。Cookie 文件是明文凭据，请仅保存在自己的持久化目录。登录过期后再次运行同一命令。
+MCP 请求遇到登录失效时自动执行相同流程，完成登录后仅重试原始读取一次。同一 MCP 进程内的并发请求共用一次登录；普通权限不足、限流、网络故障不触发登录窗口。多个独立 MCP 进程之间不协调弹窗，建议只启动一个连接。
+
+关闭窗口、等待超时或验证失败均不覆盖旧凭据；下次请求可以重新尝试。文件使用原子替换，POSIX 权限为 0600。Cookie 文件是明文凭据，请仅保存在自己的持久化目录，不要提交或发给聊天机器人。工具会保存成功 API 响应中轮换的水源登录 Cookie；实际会话有效期由水源服务端决定。
+
+### 手动粘贴（无桌面环境）
+
+```bash
+uv run shuiyuan-mcp auth login --manual
+```
+
+在自己的浏览器手动登录水源，打开开发者工具，在 Application / Storage → Cookies 中选择水源域名，将 `_t` 的 Value 粘贴到终端；`_forum_session` 可选。输入不回显，验证成功后保存。MCP 服务设置 `SHUIYUAN_BROWSER_LOGIN=0` 可禁用自动弹窗。
 
 ### 导入已有登录文件
 
@@ -55,7 +72,20 @@ uv run shuiyuan-mcp auth logout
 
 只保存当前水源域名、适用路径、尚未过期的 Cookie，丢弃 jAccount、父域 SSO 和 localStorage 数据。Cookie 鉴权只支持 HTTPS。`logout` 仅删除本地文件，不会注销浏览器或撤销服务器会话；若配置了 User API Key，还需清空相应环境变量。
 
-所有鉴权子命令支持 `--cookie-file /absolute/path/cookies.json`，优先于环境变量；服务端仍需用 `SHUIYUAN_COOKIE_FILE` 指向同一位置。文件更新或删除将在下一次请求生效。未登录也能启动 MCP、列出工具，但读取内容会返回明确的登录提示。凭据不通过 MCP 工具输入或返回。
+所有鉴权子命令支持 `--cookie-file /absolute/path/cookies.json`，优先于环境变量；服务端仍需用 `SHUIYUAN_COOKIE_FILE` 指向同一位置。文件更新或删除将在下一次请求生效。未登录也能启动 MCP、列出工具；第一次有效读取才触发登录。凭据不通过 MCP 工具输入或返回。
+
+## Codex 配置
+
+在 Codex 的 MCP 配置中使用本机实际绝对路径，例如：
+
+```toml
+[mcp_servers.shuiyuan]
+command = "/absolute/path/shuiyuan-mcp-lite/.venv/bin/shuiyuan-mcp"
+args = []
+tool_timeout_sec = 360
+```
+
+运行 Codex 的机器需要可见桌面，浏览器登录发生在该机器上。默认登录最多等待 300 秒，Host 的工具超时应留出余量。可先在终端完成 `auth login` 再连接，日常请求直接复用凭据。示例请求：“在水源搜索选课经验，阅读相关帖子后总结并附原帖链接。”
 
 
 ## MCP Tools
@@ -144,7 +174,8 @@ uv sync --locked --no-dev
 
 ```bash
 export SHUIYUAN_COOKIE_FILE=/AstrBot/data/shuiyuan-auth/cookies.json
-.venv/bin/shuiyuan-mcp auth login
+export SHUIYUAN_BROWSER_LOGIN=0
+.venv/bin/shuiyuan-mcp auth login --manual
 .venv/bin/shuiyuan-mcp auth status
 ```
 
@@ -157,7 +188,8 @@ export SHUIYUAN_COOKIE_FILE=/AstrBot/data/shuiyuan-auth/cookies.json
   "command": "/AstrBot/data/mcp/shuiyuan-mcp-lite/.venv/bin/shuiyuan-mcp",
   "args": [],
   "env": {
-    "SHUIYUAN_COOKIE_FILE": "/AstrBot/data/shuiyuan-auth/cookies.json"
+    "SHUIYUAN_COOKIE_FILE": "/AstrBot/data/shuiyuan-auth/cookies.json",
+    "SHUIYUAN_BROWSER_LOGIN": "0"
   }
 }
 ```
@@ -170,7 +202,7 @@ export SHUIYUAN_COOKIE_FILE=/AstrBot/data/shuiyuan-auth/cookies.json
 
 区分 `Not Found`（404）、`Authentication Required`（401 / 登录重定向）、`Permission Denied`（403）、`Rate Limited`（429）、`Shuiyuan Unreachable`（连接故障 / 5xx）、`Timeout`、`Unexpected API Response`（意外状态码 / JSON / schema）。工具错误作为 MCP `isError=true` 返回；资源错误作为 MCP 错误返回。错误不附带上游响应正文或完整 Python traceback。
 
-HTTP 客户端最多 4 个连接、4 个并发请求，连接超时 10 秒，其他 HTTP 阶段超时 20 秒；不自动重试、不跟随重定向。遇到限流应等待后再由 Host 重试。
+HTTP 客户端最多 4 个连接、4 个并发请求，连接超时 10 秒，其他 HTTP 阶段超时 20 秒；API 请求不跟随重定向。确认失效并完成浏览器登录后只重试原读取一次；其他错误不自动重试。遇到限流应等待后再由 Host 重试。浏览器里的正常 SSO 页面跳转不受 API 的重定向限制影响。
 
 ## 开发与验证
 
@@ -181,13 +213,14 @@ uv run ruff check
 uv run pytest
 ```
 
-测试使用 `httpx.MockTransport`，阻止测试进程中的真实 HTTP 请求。覆盖查询构造、数据精简、主题补页、插件字段缺失、鉴权头、敏感字段过滤、并发限制、错误映射、MCP 工具/资源调用，以及通过 `uv run --offline shuiyuan-mcp` 启动子进程后的真实 stdio 握手。CLI 测试只列出能力并提交无效参数，不访问真实水源。
+测试使用 `httpx.MockTransport`，阻止测试进程中的真实 HTTP 请求；浏览器通过 fake Playwright 会话测试，不执行真实 jAccount 登录。覆盖查询构造、数据精简、主题补页、插件字段缺失、鉴权头、敏感字段过滤、并发限制、错误映射、MCP 工具/资源调用、浏览器验证后保存、取消/超时保留凭据、失效重登、并发请求共用窗口和 Cookie 轮换，以及通过 `uv run --offline shuiyuan-mcp` 启动子进程后的真实 stdio 握手。
 
 - `src/shuiyuan_mcp/server.py`：工具、资源和 CLI。
 - `src/shuiyuan_mcp/client.py`：异步 HTTP、分页、结果精简和错误映射。
 - `src/shuiyuan_mcp/models.py`：上游响应校验、API HTML 的纯文本转换。
 - `src/shuiyuan_mcp/config.py`：环境变量配置。
 - `src/shuiyuan_mcp/auth.py`、`credentials.py`：交互鉴权、在线检查、登录文件导入和保存。
+- `src/shuiyuan_mcp/browser.py`：独立浏览器、等待用户登录、身份验证与登录态保存。
 - `tests/`：mock 和协议测试。
 
 开发遵循 [AGENTS.md](AGENTS.md) 中的 YAGNI 和 Conventional Commits 约定，范围见 [MVP 文档](docs/shuiyuan-mcp-mvp.md)。
@@ -196,7 +229,8 @@ uv run pytest
 
 - 自动测试没有使用真实水源账号；线上访问能力取决于站点版本、权限、限流和网络条件。
 - 只提供 stdio 和读取能力，不实现写操作、Chat、admin API、批量爬取、Web UI 或部署编排。
-- 不自动获取或刷新 User API Key；Cookie 失效时需要用户重新提供。
+- 不自动获取或刷新 User API Key；Cookie 失效时重新打开浏览器，由用户手动登录。
+- 无桌面环境必须禁用自动浏览器登录；关闭浏览器、取消 MCP 调用或超时后需要重新请求。登录等待时间也受 MCP Host 超时限制。
 - 搜索摘要是上游摘要，可能已被上游截断；完整内容请用 `read_post`。主题读取期间若帖子被删除或可见性变化，可能返回响应不一致错误，重新读取即可。
 - cooked HTML 的纯文本回退不保留完整排版；没有 raw 的单帖响应会报告异常，不把 HTML 冒充 Markdown。
 - 插件元数据和资源的固定上限不支持继续翻页；输出会标明截断。

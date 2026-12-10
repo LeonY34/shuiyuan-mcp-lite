@@ -128,6 +128,7 @@ async def test_uv_stdio_startup(tmp_path):
             "SHUIYUAN_BASE_URL": "https://shuiyuan.invalid",
             "SHUIYUAN_USER_API_KEY": "",
             "SHUIYUAN_USER_API_CLIENT_ID": "",
+            "SHUIYUAN_BROWSER_LOGIN": "0",
             "SHUIYUAN_COOKIE_FILE": str(tmp_path / "missing-cookies.json"),
         },
     )

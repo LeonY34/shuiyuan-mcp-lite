@@ -18,7 +18,7 @@
 
 - 优先使用 Discourse JSON API；HTTP 请求使用异步 httpx，设置超时和合理并发限制，不无限重试。
 - MCP 返回值应精简和规范化，对长内容及列表设置合理边界，避免直接返回巨大原始 JSON。
-- 保持默认只读。密钥通过环境变量读取，不硬编码、不输出完整 Token/Cookie，不自动登录 jAccount 或读取浏览器 Cookie。
+- 保持默认只读。密钥通过环境变量读取，不硬编码、不输出完整 Token/Cookie。按本 fork 用户需求，可打开独立浏览器让用户手动完成 jAccount 登录，并保存经验证的水源 Cookie；不自动填写密码，不读取现有浏览器配置，不持久化 jAccount Cookie。
 - stdio 的 stdout 仅用于 MCP 协议，日志写入 stderr；不向 MCP Client 返回完整 Python traceback。
 
 ## 验证

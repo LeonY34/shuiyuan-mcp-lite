@@ -11,7 +11,8 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 LOGIN_HELP = (
-    "请在终端运行 shuiyuan-mcp auth login，按提示粘贴水源登录凭据；"
+    "请运行 shuiyuan-mcp auth login，在浏览器中手动登录；"
+    "无桌面时可用 auth login --manual 粘贴 Cookie；"
     "Docker 中请导入登录文件：shuiyuan-mcp auth import <cookies.json>。"
     "也可配置 SHUIYUAN_USER_API_KEY。"
 )

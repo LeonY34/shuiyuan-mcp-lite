@@ -119,7 +119,7 @@ async def test_verified_save_and_failed_replacement(credentials, monkeypatch, ac
         return {"username": "alice"}
 
     monkeypatch.setattr(auth, "verify", verify)
-    args = argparse.Namespace(action=action, source=source, cookies=cookies)
+    args = argparse.Namespace(action=action, source=source, cookies=cookies, manual=True)
     await auth.run_command(args, config)
     before = config.cookie_file.read_bytes()
 
