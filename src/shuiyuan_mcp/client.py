@@ -10,7 +10,15 @@ import httpx
 from pydantic import ValidationError
 
 from .config import Config
-from .credentials import LOGIN_HELP, AuthError, Cookie, cookie_header, load_cookies, save_cookies
+from .credentials import (
+    LOGIN_HELP,
+    AuthError,
+    Cookie,
+    cookie_header,
+    load_api_credentials,
+    load_cookies,
+    save_cookies,
+)
 from .models import (
     APIModel,
     CurrentSession,
@@ -114,6 +122,7 @@ class ShuiyuanClient:
         self.base_url = config.base_url
         self._config = config
         self._cookies = cookies
+        self._auth_method = "user_api_key" if config.user_api_key else "cookie"
         headers = {"Accept": "application/json", "User-Agent": "shuiyuan-mcp-lite/0.1.0"}
         if config.user_api_key:
             headers["User-Api-Key"] = config.user_api_key
@@ -199,14 +208,26 @@ class ShuiyuanClient:
     ) -> T:
         async with self._semaphore:
             headers = {}
+            cookies = None
+            method = "user_api_key" if self._config.user_api_key else "cookie"
             if not self._config.user_api_key:
                 try:
-                    cookies = self._cookies
-                    if cookies is None:
-                        cookies = await asyncio.to_thread(
-                            load_cookies, self._config.cookie_file, self.base_url
+                    api_credentials = None
+                    if self._cookies is None:
+                        api_credentials = await asyncio.to_thread(
+                            load_api_credentials, self._config.cookie_file, self.base_url
                         )
-                    headers["Cookie"] = cookie_header(cookies)
+                    if api_credentials is not None:
+                        headers["User-Api-Key"] = api_credentials.key
+                        headers["User-Api-Client-Id"] = api_credentials.client_id
+                        method = "user_api_key"
+                    else:
+                        cookies = self._cookies
+                        if cookies is None:
+                            cookies = await asyncio.to_thread(
+                                load_cookies, self._config.cookie_file, self.base_url
+                            )
+                        headers["Cookie"] = cookie_header(cookies)
                 except AuthError as exc:
                     raise ShuiyuanError("Authentication Required", str(exc)) from None
             try:
@@ -236,6 +257,12 @@ class ShuiyuanClient:
                 payload = None
             if isinstance(payload, dict) and payload.get("error_type") == "not_logged_in":
                 raise ShuiyuanError("Authentication Required", "水源要求重新登录。" + LOGIN_HELP)
+            if isinstance(payload, dict) and (
+                payload.get("authentication_failed") is True
+                or isinstance(payload.get("extras"), dict)
+                and payload["extras"].get("authentication_failed") is True
+            ):
+                raise ShuiyuanError("Authentication Required", "水源授权已失效。" + LOGIN_HELP)
         if response.status_code in codes:
             raise ShuiyuanError(*codes[response.status_code])
         if response.status_code >= 500:
@@ -252,13 +279,9 @@ class ShuiyuanClient:
             raise ShuiyuanError(
                 "Unexpected API Response", "invalid JSON or unexpected response schema"
             ) from None
-        if (
-            persist_cookies
-            and not self._config.user_api_key
-            and self._cookies is None
-            and response.cookies
-        ):
+        if persist_cookies and method == "cookie" and self._cookies is None and response.cookies:
             await self._save_rotated_cookies(cookies, response)
+        self._auth_method = method
         return result
 
     async def _save_rotated_cookies(self, original: list[Cookie], response: httpx.Response) -> None:
@@ -309,7 +332,7 @@ class ShuiyuanClient:
         return {
             "authenticated": True,
             "username": session.current_user.username,
-            "method": "user_api_key" if self._config.user_api_key else "cookie",
+            "method": self._auth_method,
         }
 
     def _post_url(self, topic_id: int, post_number: int) -> str:

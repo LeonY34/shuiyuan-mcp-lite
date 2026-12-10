@@ -34,6 +34,42 @@ class Cookie(BaseModel):
     sameSite: str = "Lax"
 
 
+class ApiCredentials(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore")
+    key: str = Field(min_length=1, max_length=4096, repr=False)
+    client_id: str = Field(min_length=1, max_length=256, repr=False)
+
+
+def load_api_credentials(path: Path, site: str) -> ApiCredentials | None:
+    if not path.exists():
+        return None
+    document = read_document(path)
+    if not isinstance(document, dict) or "user_api_key" not in document:
+        return None
+    if document.get("site") != site:
+        raise AuthError("登录文件的站点地址不一致，请重新登录。")
+    try:
+        credentials = ApiCredentials(
+            key=document["user_api_key"], client_id=document.get("user_api_client_id")
+        )
+        if any(ord(c) < 33 or ord(c) > 126 for c in credentials.key + credentials.client_id):
+            raise ValueError
+        return credentials
+    except ValueError:
+        raise AuthError("API Key 登录文件格式异常，请重新登录。") from None
+
+
+def save_api_credentials(path: Path, site: str, credentials: ApiCredentials) -> None:
+    save_document(
+        path,
+        {
+            "site": site,
+            "user_api_key": credentials.key,
+            "user_api_client_id": credentials.client_id,
+        },
+    )
+
+
 def default_cookie_file() -> Path:
     root = os.environ.get("XDG_CONFIG_HOME")
     if not root:
@@ -105,12 +141,16 @@ def cookie_header(cookies: list[Cookie]) -> str:
 
 
 def save_cookies(path: Path, site: str, cookies: list[Cookie]) -> None:
+    save_document(path, {"site": site, "cookies": [c.model_dump() for c in cookies]})
+
+
+def save_document(path: Path, document: dict) -> None:
     """Atomically replace the credential file with owner-only permissions on POSIX."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, temporary = tempfile.mkstemp(prefix=".shuiyuan-auth-", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump({"site": site, "cookies": [c.model_dump() for c in cookies]}, stream)
+            json.dump(document, stream)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)

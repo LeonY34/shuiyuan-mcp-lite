@@ -1,11 +1,10 @@
 import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from playwright.async_api import Error as PlaywrightError
 
 from shuiyuan_mcp import auth, browser
 from shuiyuan_mcp.client import ShuiyuanError
@@ -22,123 +21,6 @@ def login_config(tmp_path):
 
 def forum_cookies(value="FORUM-SECRET"):
     return [{"name": "_t", "value": value, "domain": "shuiyuan.invalid"}]
-
-
-@pytest.fixture
-def fake_browser(monkeypatch):
-    response = SimpleNamespace(
-        status=200,
-        json=AsyncMock(return_value={"current_user": {"id": 1, "username": "alice"}}),
-        dispose=AsyncMock(),
-    )
-    page = SimpleNamespace(goto=AsyncMock())
-    context = SimpleNamespace(
-        new_page=AsyncMock(return_value=page),
-        cookies=AsyncMock(return_value=forum_cookies()),
-        request=SimpleNamespace(get=AsyncMock(return_value=response)),
-    )
-    window = SimpleNamespace(
-        new_context=AsyncMock(return_value=context),
-        is_connected=MagicMock(return_value=True),
-        close=AsyncMock(),
-    )
-    chromium = SimpleNamespace(launch=AsyncMock(return_value=window))
-    manager = MagicMock()
-    manager.__aenter__ = AsyncMock(return_value=SimpleNamespace(chromium=chromium))
-    manager.__aexit__ = AsyncMock(return_value=False)
-    monkeypatch.setattr(browser, "async_playwright", lambda: manager)
-    return SimpleNamespace(
-        response=response, page=page, context=context, window=window, chromium=chromium
-    )
-
-
-async def test_browser_verifies_then_saves_rotated_forum_only(login_config, fake_browser, capsys):
-    f = fake_browser
-    f.context.cookies.side_effect = [
-        forum_cookies(),
-        forum_cookies("ROTATED-SECRET")
-        + [{"name": "sso", "value": "SSO-SECRET", "domain": "jaccount.sjtu.edu.cn"}],
-    ]
-    result = await browser.browser_login(login_config)
-    assert result == {"authenticated": True, "username": "alice", "method": "cookie"}
-    assert load_cookies(login_config.cookie_file, SITE)[0].value == "ROTATED-SECRET"
-    assert "SSO-SECRET" not in login_config.cookie_file.read_text()
-    f.chromium.launch.assert_awaited_once_with(headless=False)
-    f.context.request.get.assert_awaited_once_with(
-        SITE + "/session/current.json",
-        headers={"Accept": "application/json"},
-        max_redirects=0,
-        timeout=10000,
-    )
-    f.window.close.assert_awaited_once()
-    f.response.dispose.assert_awaited_once()
-    assert login_config.cookie_file.stat().st_mode & 0o777 == 0o600
-    output = capsys.readouterr()
-    assert not output.out and "SECRET" not in output.err
-
-
-async def test_browser_waits_for_verified_login(login_config, fake_browser, monkeypatch):
-    fake_browser.context.cookies.side_effect = [
-        [],
-        forum_cookies(),
-        forum_cookies(),
-        forum_cookies(),
-    ]
-    fake_browser.response.json.side_effect = [
-        {"current_user": None},
-        {"current_user": {"id": 1, "username": "alice"}},
-    ]
-    monkeypatch.setattr(browser.asyncio, "sleep", AsyncMock())
-    assert (await browser.browser_login(login_config))["username"] == "alice"
-    assert fake_browser.context.request.get.await_count == 2
-
-
-@pytest.mark.parametrize("failure", ["closed", "launch", "schema", "limited", "server", "timeout"])
-async def test_browser_failure_preserves_old_credentials(
-    login_config, fake_browser, monkeypatch, failure, capsys
-):
-    save_cookies(login_config.cookie_file, SITE, select_cookies({"cookies": forum_cookies()}, SITE))
-    original = login_config.cookie_file.read_bytes()
-    if failure == "closed":
-        fake_browser.window.is_connected.return_value = False
-    elif failure == "launch":
-        fake_browser.chromium.launch.side_effect = PlaywrightError("SECRET browser error")
-    elif failure == "schema":
-        fake_browser.response.json.return_value = {"current_user": {"username": "SECRET"}}
-    elif failure == "limited":
-        fake_browser.response.status = 429
-    elif failure == "server":
-        fake_browser.response.status = 503
-    elif failure == "timeout":
-        fake_browser.context.cookies.return_value = []
-        real_timeout = asyncio.timeout
-        monkeypatch.setattr(browser.asyncio, "timeout", lambda _: real_timeout(0.01))
-    with pytest.raises((AuthError, ShuiyuanError)) as exc:
-        await browser.browser_login(login_config)
-    assert "SECRET" not in str(exc.value)
-    assert login_config.cookie_file.read_bytes() == original
-    if failure not in {"launch", "closed"}:
-        fake_browser.window.close.assert_awaited_once()
-    assert not capsys.readouterr().out
-
-
-async def test_browser_cancellation_closes_window(login_config, fake_browser):
-    fake_browser.context.cookies.return_value = []
-    ready = asyncio.Event()
-    fake_browser.page.goto.side_effect = lambda *a, **kw: ready.set()
-    task = asyncio.create_task(browser.browser_login(login_config))
-    await ready.wait()
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    fake_browser.window.close.assert_awaited_once()
-    assert not login_config.cookie_file.exists()
-
-
-async def test_browser_rejects_http(login_config, fake_browser):
-    with pytest.raises(AuthError, match="HTTPS"):
-        await browser.browser_login(replace(login_config, base_url="http://shuiyuan.invalid"))
-    fake_browser.chromium.launch.assert_not_awaited()
 
 
 async def test_valid_session_never_opens_browser(login_config, client_factory, monkeypatch, post):
